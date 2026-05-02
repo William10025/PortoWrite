@@ -1,6 +1,7 @@
 import logging
+import os
 from PySide6.QtWidgets import (
-    QMainWindow, QLabel, QMenu, QMessageBox, QDockWidget, 
+    QMainWindow, QLabel, QMenu, QMessageBox, QDockWidget,
     QDialog, QFileDialog, QSplitter
 )
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QColor, QPalette, QFont
