@@ -43,7 +43,14 @@ temp/
 temp_*
 .claude-local/
 .claude/
+.gemini/
+ollama-subagent/
+ollama-subagent.skill
+backups/
+dictionaries/
 *.json.backup
+*.log
+run.bat
 
 # GUI backup
 *.ui~
