@@ -1,0 +1,6 @@
+# Requirements for building PortoWrite as a Windows executable
+# Install with: pip install -r requirements-build.txt
+
+pyinstaller>=6.0.0
+setuptools>=65.0.0
+wheel>=0.37.0
