@@ -121,11 +121,13 @@ def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, opt
     # 4. Structure (EPUB3 format)
     book.toc = tuple(epub_chapters)
 
-    # Add Nav for EPUB3 (but don't include in spine - ebooklib handles it specially)
-    book.add_item(epub.EpubNav())
+    # Add Nav for EPUB3 and include it in spine
+    nav = epub.EpubNav()
+    book.add_item(nav)
 
-    # Spine: Only chapters (Nav is automatically included by ebooklib during write)
-    book.spine = epub_chapters
+    # Spine: Nav first (required for EPUB3), then chapters
+    # The nav ID is 'nav' by default in ebooklib
+    book.spine = [nav] + epub_chapters
 
     # 4.5 Add expanded metadata
     _add_document_metadata_to_epub(doc, book)
