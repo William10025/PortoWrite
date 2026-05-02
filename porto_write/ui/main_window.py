@@ -5,9 +5,9 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QSplitter
 )
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QColor, QPalette, QFont
-from porto_write.epub_io import export_epub
-from porto_write.md_io import export_md
-from porto_write.docx_io import export_docx
+from porto_write.epub_io import export_epub, import_epub
+from porto_write.md_io import export_md, import_md
+from porto_write.docx_io import export_docx, import_docx
 from PySide6.QtCore import QTimer, Qt
 from porto_write.constants import APP_NAME, APP_VERSION, KINDLE_FONTS, STYLE_NAME_PROPERTY
 from porto_write.logger import setup_logging
@@ -290,6 +290,10 @@ class MainWindow(QMainWindow):
         file_menu.addAction(toc_action)
 
         file_menu.addSeparator()
+
+        import_action = QAction("&Import From...", self)
+        import_action.triggered.connect(self._on_import)
+        file_menu.addAction(import_action)
 
         export_action = QAction("&Export As...", self)
         export_action.triggered.connect(self._on_export)
@@ -587,6 +591,43 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self.project.save()
             self.statusBar().showMessage("Table of Contents saved", 3000)
+
+    def _refresh_ui(self):
+        """Refresh all UI components to reflect current document state."""
+        self.editor.load_document(self.project.doc)
+        self.style_panel.refresh(self.project.doc.styles)
+        self.toolbar.refresh_styles(self.project.doc.styles.names())
+        self.chapter_sidebar.refresh([c.title for c in self.project.doc.chapters])
+        self._update_title()
+
+    def _on_import(self):
+        """Import a document from EPUB, MD, or DOCX."""
+        filters = "EPUB Document (*.epub);;Markdown Document (*.md);;Word Document (*.docx)"
+        file_path, selected_filter = QFileDialog.getOpenFileName(
+            self, "Import Document", self.settings.last_directory, filters
+        )
+
+        if file_path:
+            self.settings.last_directory = os.path.dirname(file_path)
+            self.settings.save()
+
+            try:
+                if ".epub" in selected_filter:
+                    imported_doc = import_epub(file_path)
+                elif ".md" in selected_filter:
+                    imported_doc = import_md(file_path)
+                elif ".docx" in selected_filter:
+                    imported_doc = import_docx(file_path)
+                else:
+                    raise ValueError("Unsupported file format")
+
+                self.project.doc = imported_doc
+                self.project.save()
+                self._refresh_ui()
+                self.statusBar().showMessage(f"Imported from: {os.path.basename(file_path)}", 5000)
+            except Exception as e:
+                logger.error("Import failed: %s", e)
+                QMessageBox.critical(self, "Import Error", f"Failed to import: {e}")
 
     def _on_export(self):
         """Export the current document to EPUB, MD, or DOCX."""
