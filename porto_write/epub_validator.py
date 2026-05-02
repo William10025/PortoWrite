@@ -64,8 +64,7 @@ class EpubValidator:
                 raise ValueError("Missing mimetype file")
             if not any('opf' in f.lower() for f in files):
                 raise ValueError("Missing package document (.opf)")
-            if not any('ncx' in f.lower() for f in files):
-                raise ValueError("Missing NCX navigation")
+            # EPUB3 uses Nav document instead of legacy NCX, so don't require NCX
         return True
 
 
@@ -92,7 +91,6 @@ def test_validate_valid_structure():
     c1.content = b'<h1>Chapter 1</h1><p>Content</p>'
     book.add_item(c1)
     book.toc = (c1,)
-    book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
     book.spine = ['nav', c1]
 
@@ -118,8 +116,7 @@ def test_validate_empty_structure():
     book.set_title('Empty Book')
     book.set_language('en')
 
-    # Add nav items to avoid "no content items" error
-    book.add_item(epub.EpubNcx())
+    # Add nav item for EPUB3 format
     book.add_item(epub.EpubNav())
 
     with tempfile.NamedTemporaryFile(suffix='.epub', delete=False) as f:

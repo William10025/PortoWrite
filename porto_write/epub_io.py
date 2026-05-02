@@ -118,9 +118,8 @@ def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, opt
         book.add_item(epub_chap)
         epub_chapters.append(epub_chap)
 
-    # 4. Structure
+    # 4. Structure (EPUB3 format)
     book.toc = tuple(epub_chapters)
-    book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
 
     # Spine: Nav + Chapters
