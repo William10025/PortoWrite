@@ -24,7 +24,7 @@ screen and displays a "Supporter" badge. It does not grant commercial use
 rights. The Supporter licence is personal and non-transferable.
 
 -------------------------------------------------------------------------------
-3. COMMERCIAL USE ($75 USD per user / per licence)
+3. COMMERCIAL USE
 -------------------------------------------------------------------------------
 Commercial use — defined as use within a business, organisation, or any
 context where the software directly or indirectly generates revenue — requires
