@@ -1,13 +1,15 @@
+import json
 import logging
 import re
-from PySide6.QtWidgets import QTextEdit
+from typing import Optional
+from PySide6.QtWidgets import QTextEdit, QMenu, QApplication
 from PySide6.QtGui import (
-    QTextCursor, QTextBlockFormat, QTextCharFormat, 
+    QTextCursor, QTextBlockFormat, QTextCharFormat,
     QFont, QAction, QKeySequence, QSyntaxHighlighter,
-    QTextFrameFormat, QColor, QPen, QBrush
+    QTextFrameFormat, QColor, QPen, QBrush, QTextDocument
 )
-from PySide6.QtCore import Signal, Qt
-from porto_write.constants import STYLE_NAME_PROPERTY
+from PySide6.QtCore import Signal, Qt, QRegularExpression, QMimeData
+from porto_write.constants import STYLE_NAME_PROPERTY, DROP_CAP_PROPERTY
 from porto_write.document import PortoDocument, TextBlock, Chapter
 from porto_write.styles import StyleDefinition
 
@@ -22,7 +24,7 @@ class SpellCheckHighlighter(QSyntaxHighlighter):
         self.error_format = QTextCharFormat()
         self.error_format.setUnderlineColor(Qt.GlobalColor.red)
         self.error_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
-        self.word_re = re.compile(r"\b\w+\b")
+        self.word_re = re.compile(r"\b\w+(?:'\w+)*\b")
 
     def highlightBlock(self, text):
         if not self.spell_checker:
@@ -40,6 +42,7 @@ class EditorWidget(QTextEdit):
     stats_changed = Signal(int, int) 
     structure_changed = Signal() 
     current_style_changed = Signal(str)
+    style_updated = Signal(str, dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,13 +53,30 @@ class EditorWidget(QTextEdit):
         self._user_margin_right = 0
         self._max_content_width = None
         self.spell_checker = None
-        self._chapter_positions = [] 
-        self._current_doc_ref = None # For styling refresh
+        self._chapter_positions = []
+        self._current_doc_ref = None
+        self._display_font_override: Optional[str] = None
         self._setup_shortcuts()
         self.textChanged.connect(self._update_stats)
 
     def set_spell_checker(self, spell_checker):
         self.spell_checker = spell_checker
+
+    def set_display_font_override(self, font_name: Optional[str]):
+        """Set a render-time font override (None = use style-defined fonts)."""
+        self._display_font_override = font_name
+        self.refresh_styling()
+
+    def current_chapter_index(self) -> int:
+        """Return the index of the chapter containing the cursor, or -1."""
+        current_block = self.textCursor().blockNumber()
+        idx = -1
+        for i, block_num in enumerate(self._chapter_positions):
+            if block_num <= current_block:
+                idx = i
+            else:
+                break
+        return idx
 
     def contextMenuEvent(self, event):
         menu = self.createStandardContextMenu()
@@ -76,7 +96,202 @@ class EditorWidget(QTextEdit):
             add_dict_action.triggered.connect(lambda checked=False, w=word: self._add_to_dictionary(w))
             menu.insertAction(menu.actions()[0], add_dict_action)
             menu.insertSeparator(menu.actions()[1])
+
+        menu.addSeparator()
+
+        spacing_action = QAction("Paragraph Spacing...", menu)
+        spacing_action.triggered.connect(self._open_paragraph_spacing_dialog)
+        menu.addAction(spacing_action)
+
+        if self._current_doc_ref:
+            style_menu = QMenu("Apply Style", menu)
+            for style in self._current_doc_ref.styles.all():
+                act = QAction(style.name, style_menu)
+                act.triggered.connect(lambda checked=False, s=style: self.apply_style(s))
+                style_menu.addAction(act)
+            menu.addMenu(style_menu)
+
+            # Drop Cap Toggle
+            style_name = cursor.block().blockFormat().property(STYLE_NAME_PROPERTY)
+            if style_name == "Body":
+                menu.addSeparator()
+                is_drop_cap = bool(cursor.block().blockFormat().property(DROP_CAP_PROPERTY))
+                drop_cap_action = QAction("Remove Drop Cap" if is_drop_cap else "Add Drop Cap", menu)
+                drop_cap_action.triggered.connect(self.toggle_drop_cap)
+                menu.addAction(drop_cap_action)
+
+            # Update Style to Match
+            if style_name not in ("PageBreak", "SceneBreak"):
+                menu.addSeparator()
+                update_style_action = QAction(f"Update Style '{style_name}' to Match", menu)
+                update_style_action.triggered.connect(self.update_style_to_match)
+                menu.addAction(update_style_action)
+
+        if self.textCursor().hasSelection():
+            menu.addSeparator()
+            copy_fmt_action = QAction("Copy with Format", menu)
+            copy_fmt_action.triggered.connect(self.copy_with_format)
+            menu.addAction(copy_fmt_action)
+
         menu.exec(event.globalPos())
+
+    def update_style_to_match(self):
+        if not self._current_doc_ref:
+            return
+            
+        cursor = self.textCursor()
+        block = cursor.block()
+        block_fmt = block.blockFormat()
+        char_fmt = block.charFormat()
+        
+        style_name = block_fmt.property(STYLE_NAME_PROPERTY) or "Body"
+        
+        # Mapping alignment
+        align = block_fmt.alignment()
+        if align & Qt.AlignmentFlag.AlignCenter:
+            alignment = "center"
+        elif align & Qt.AlignmentFlag.AlignRight:
+            alignment = "right"
+        elif align & Qt.AlignmentFlag.AlignJustify:
+            alignment = "justify"
+        else:
+            alignment = "left"
+            
+        dpi_scale = self.logicalDpiY() / 72.0
+        
+        data = {
+            "name": style_name,
+            "font_family": char_fmt.fontFamily(),
+            "font_size": int(char_fmt.fontPointSize() / self._zoom_factor),
+            "bold": char_fmt.fontWeight() == QFont.Weight.Bold,
+            "italic": char_fmt.fontItalic(),
+            "underline": char_fmt.fontUnderline(),
+            "alignment": alignment,
+            "space_before": int(block_fmt.topMargin() / dpi_scale),
+            "space_after": int(block_fmt.bottomMargin() / dpi_scale)
+        }
+        
+        self.style_updated.emit(style_name, data)
+
+    def copy_with_format(self):
+        """Copies the selected text along with style metadata to the clipboard."""
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return
+            
+        plain_text = cursor.selectedText()
+        # Replace paragraph separator with newline
+        plain_text = plain_text.replace('\u2029', '\n')
+        
+        # Use the format at the start of the selection for metadata
+        char_fmt = cursor.charFormat()
+        block_fmt = cursor.block().blockFormat()
+        
+        style_name = block_fmt.property(STYLE_NAME_PROPERTY) or "Body"
+        
+        metadata = {
+            "style_name": style_name,
+            "font_family": char_fmt.fontFamily(),
+            "font_size": char_fmt.fontPointSize() / self._zoom_factor,
+            "bold": char_fmt.fontWeight() == QFont.Weight.Bold,
+            "italic": char_fmt.fontItalic(),
+            "underline": char_fmt.fontUnderline(),
+        }
+        
+        mime_data = QMimeData()
+        mime_data.setText(plain_text)
+        mime_data.setData("application/x-portowrite-block", json.dumps(metadata).encode('utf-8'))
+        
+        QApplication.clipboard().setMimeData(mime_data)
+        logger.debug("Copied with format: %s", style_name)
+
+    def _open_paragraph_spacing_dialog(self):
+        from porto_write.ui.dialogs import ParagraphSpacingDialog
+        dlg = ParagraphSpacingDialog(self)
+        if dlg.exec():
+            before, after = dlg.get_values()
+            self.apply_paragraph_spacing(before, after)
+
+    def apply_paragraph_spacing(self, before: int, after: int):
+        """Apply spacing (in points) to selected blocks without changing their style definition."""
+        dpi_scale = self.logicalDpiY() / 72.0
+        cursor = self.textCursor()
+        start_block = self.document().findBlock(cursor.selectionStart()).blockNumber()
+        end_block = self.document().findBlock(cursor.selectionEnd()).blockNumber()
+        cursor.beginEditBlock()
+        for i in range(start_block, end_block + 1):
+            block = self.document().findBlockByNumber(i)
+            if block.isValid():
+                fmt = block.blockFormat()
+                fmt.setTopMargin(before * dpi_scale)
+                fmt.setBottomMargin(after * dpi_scale)
+                temp = QTextCursor(block)
+                temp.setBlockFormat(fmt)
+        cursor.endEditBlock()
+
+    def insert_page_break(self):
+        """Insert a PageBreak marker paragraph at the current cursor position."""
+        from porto_write.styles import StyleDefinition
+        style = None
+        if self._current_doc_ref:
+            style = self._current_doc_ref.styles.get("PageBreak")
+        if style is None:
+            style = StyleDefinition(
+                name="PageBreak", font_family="Georgia", font_size=10,
+                italic=True, alignment="center", space_before=8, space_after=8,
+                page_break_before=True,
+            )
+        cursor = self.textCursor()
+        prev_style_name = cursor.block().blockFormat().property(STYLE_NAME_PROPERTY)
+        cursor.beginEditBlock()
+        cursor.insertBlock()
+        cursor.insertText("── Page Break ──")
+        block_fmt = self._style_to_block_format(style, prev_style_name)
+        char_fmt = self._style_to_char_format(style)
+        cursor.setBlockFormat(block_fmt)
+        cursor.setBlockCharFormat(char_fmt)
+        
+        # Insert a new block after the break and set it to Body with no indent
+        cursor.insertBlock()
+        body_style = self._current_doc_ref.styles.get("Body") if self._current_doc_ref else None
+        if body_style:
+            cursor.setBlockFormat(self._style_to_block_format(body_style, "PageBreak"))
+            cursor.setCharFormat(self._style_to_char_format(body_style))
+        
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+
+    def insert_scene_break(self):
+        """Insert a SceneBreak marker paragraph at the current cursor position."""
+        from porto_write.styles import StyleDefinition
+        style = None
+        if self._current_doc_ref:
+            style = self._current_doc_ref.styles.get("SceneBreak")
+        if style is None:
+            style = StyleDefinition(
+                name="SceneBreak", font_family="Georgia", font_size=11,
+                italic=False, alignment="center", space_before=12, space_after=12,
+                page_break_before=False,
+            )
+        cursor = self.textCursor()
+        prev_style_name = cursor.block().blockFormat().property(STYLE_NAME_PROPERTY)
+        cursor.beginEditBlock()
+        cursor.insertBlock()
+        cursor.insertText("⚬ ⚬ ⚬")
+        block_fmt = self._style_to_block_format(style, prev_style_name)
+        char_fmt = self._style_to_char_format(style)
+        cursor.setBlockFormat(block_fmt)
+        cursor.setBlockCharFormat(char_fmt)
+        
+        # Insert a new block after the break and set it to Body with no indent
+        cursor.insertBlock()
+        body_style = self._current_doc_ref.styles.get("Body") if self._current_doc_ref else None
+        if body_style:
+            cursor.setBlockFormat(self._style_to_block_format(body_style, "SceneBreak"))
+            cursor.setCharFormat(self._style_to_char_format(body_style))
+
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
 
     def _replace_word(self, cursor, new_word):
         cursor.beginEditBlock()
@@ -95,13 +310,12 @@ class EditorWidget(QTextEdit):
         text = self.toPlainText()
         self.stats_changed.emit(len(text.split()), len(text))
         
-        # Dynamic Chapter Tracking
         old_positions = list(self._chapter_positions)
         self._chapter_positions = []
         block = self.document().begin()
         while block.isValid():
             style_name = block.blockFormat().property(STYLE_NAME_PROPERTY)
-            if style_name == "ChapterHeader":
+            if style_name in ("ChapterHeader", "Heading1", "SubHeader", "Heading2"):
                 self._chapter_positions.append(block.blockNumber())
             block = block.next()
         if self._chapter_positions != old_positions:
@@ -138,15 +352,17 @@ class EditorWidget(QTextEdit):
         cursor.beginEditBlock()
         
         block = self.document().begin()
+        prev_style_name = None
         while block.isValid():
             style_name = block.blockFormat().property(STYLE_NAME_PROPERTY) or "Body"
             style = self._current_doc_ref.styles.get(style_name)
             if style:
                 temp_cursor = QTextCursor(block)
                 # Apply formats precisely
-                temp_cursor.setBlockFormat(self._style_to_block_format(style))
+                temp_cursor.setBlockFormat(self._style_to_block_format(style, prev_style_name))
                 temp_cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
                 temp_cursor.setCharFormat(self._style_to_char_format(style))
+            prev_style_name = style_name
             block = block.next()
             
         cursor.endEditBlock()
@@ -154,8 +370,8 @@ class EditorWidget(QTextEdit):
         cursor.setPosition(curr_pos)
         self.setTextCursor(cursor)
 
-    def set_max_content_width(self, width: int | None):
-        self._max_content_width = width
+    def set_max_content_width(self, width_chars: int | None):
+        self._max_content_width = width_chars
         self._update_layout()
 
     def set_visual_margins(self, left: int, right: int):
@@ -167,9 +383,15 @@ class EditorWidget(QTextEdit):
         left = self._user_margin_left
         right = self._user_margin_right
         if self._max_content_width:
+            # Calculate pixel width based on average character width
+            from PySide6.QtGui import QFontMetrics
+            fm = QFontMetrics(self.font())
+            char_width = fm.horizontalAdvance('0')
+            px_width = char_width * self._max_content_width
+            
             available_width = self.viewport().width()
-            if available_width > self._max_content_width:
-                auto_margin = (available_width - self._max_content_width) // 2
+            if available_width > px_width:
+                auto_margin = (available_width - px_width) // 2
                 left = max(left, auto_margin)
                 right = max(right, auto_margin)
         doc = self.document()
@@ -223,40 +445,49 @@ class EditorWidget(QTextEdit):
     def load_document(self, doc: PortoDocument):
         """Load a PortoDocument into the editor with styling."""
         self._current_doc_ref = doc
-        self.clear()
-        self._chapter_positions = []
-        cursor = self.textCursor()
-        
-        if not doc.chapters:
-            body_style = doc.styles.get("Body")
-            if body_style:
-                cursor.setBlockFormat(self._style_to_block_format(body_style))
-                cursor.setCharFormat(self._style_to_char_format(body_style))
-            return
-
-        cursor.beginEditBlock()
-        for i, chapter in enumerate(doc.chapters):
-            self._chapter_positions.append(cursor.blockNumber())
-            if chapter.title:
-                header_style = doc.styles.get("ChapterHeader")
-                if header_style:
-                    self._insert_styled_block(cursor, chapter.title, header_style)
-                else:
-                    cursor.insertText(chapter.title)
-                    cursor.insertBlock()
-            for block in chapter.blocks:
-                style = doc.styles.get(block.style_name)
-                if style:
-                    self._insert_styled_block(cursor, block.text, style)
-                else:
-                    cursor.insertText(block.text)
-                    cursor.insertBlock()
+        self.document().blockSignals(True)
+        try:
+            self.clear()
+            self._chapter_positions = []
+            cursor = self.textCursor()
             
-            body_style = doc.styles.get("Body")
-            if body_style:
-                cursor.setBlockFormat(self._style_to_block_format(body_style))
-                cursor.setCharFormat(self._style_to_char_format(body_style))
-        cursor.endEditBlock()
+            if not doc.chapters:
+                body_style = doc.styles.get("Body")
+                if body_style:
+                    cursor.setBlockFormat(self._style_to_block_format(body_style, None))
+                    cursor.setCharFormat(self._style_to_char_format(body_style))
+                return
+
+            cursor.beginEditBlock()
+            for i, chapter in enumerate(doc.chapters):
+                self._chapter_positions.append(cursor.blockNumber())
+                prev_style_name = None
+                if chapter.title:
+                    header_style = doc.styles.get("ChapterHeader")
+                    if header_style:
+                        self._insert_styled_block(cursor, chapter.title, header_style, prev_style_name)
+                        prev_style_name = "ChapterHeader"
+                    else:
+                        cursor.insertText(chapter.title)
+                        cursor.insertBlock()
+                for block in chapter.blocks:
+                    style = doc.styles.get(block.style_name)
+                    if style:
+                        self._insert_styled_block(cursor, block.text, style, prev_style_name)
+                        prev_style_name = block.style_name
+                    else:
+                        cursor.insertText(block.text)
+                        cursor.insertBlock()
+                        prev_style_name = block.style_name
+                
+                body_style = doc.styles.get("Body")
+                if body_style:
+                    cursor.setBlockFormat(self._style_to_block_format(body_style, prev_style_name))
+                    cursor.setCharFormat(self._style_to_char_format(body_style))
+            cursor.endEditBlock()
+        finally:
+            self.document().blockSignals(False)
+
         self._update_stats()
         logger.debug("Document loaded.")
 
@@ -276,8 +507,8 @@ class EditorWidget(QTextEdit):
                 self.verticalScrollBar().setValue(absolute_y)
                 logger.debug("Scrolled chapter %d to top.", index)
 
-    def _insert_styled_block(self, cursor: QTextCursor, text: str, style: StyleDefinition):
-        block_format = self._style_to_block_format(style)
+    def _insert_styled_block(self, cursor: QTextCursor, text: str, style: StyleDefinition, prev_style_name: str = None):
+        block_format = self._style_to_block_format(style, prev_style_name)
         char_format = self._style_to_char_format(style)
         cursor.setBlockFormat(block_format)
         cursor.setCharFormat(char_format)
@@ -286,7 +517,7 @@ class EditorWidget(QTextEdit):
         cursor.setBlockFormat(QTextBlockFormat())
         cursor.setCharFormat(QTextCharFormat())
 
-    def _style_to_block_format(self, style: StyleDefinition) -> QTextBlockFormat:
+    def _style_to_block_format(self, style: StyleDefinition, prev_style_name: str = None) -> QTextBlockFormat:
         fmt = QTextBlockFormat()
         fmt.setProperty(STYLE_NAME_PROPERTY, style.name)
         if style.alignment == "center":
@@ -298,16 +529,30 @@ class EditorWidget(QTextEdit):
         else:
             fmt.setAlignment(Qt.AlignmentFlag.AlignLeft)
         fmt.setLineHeight(float(style.line_height * 100), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-        fmt.setTopMargin(style.space_before)
-        fmt.setBottomMargin(style.space_after)
+
+        dpi_scale = self.logicalDpiY() / 72.0
+
+        fmt.setTopMargin(style.space_before * dpi_scale)
+        fmt.setBottomMargin(style.space_after * dpi_scale)
         if style.page_break_before or style.name == "ChapterHeader":
-            fmt.setTopMargin(max(style.space_before, 40))
+            fmt.setTopMargin(max(style.space_before, 40) * dpi_scale)
+
+        if style.name == "Body":
+            suppress = ("ChapterHeader", "Heading1", "Heading2", "SubHeader", "SceneBreak", "PageBreak")
+            if prev_style_name in suppress:
+                fmt.setTextIndent(0)
+            else:
+                fmt.setTextIndent(18 * dpi_scale)
+
         return fmt
 
     def _style_to_char_format(self, style: StyleDefinition) -> QTextCharFormat:
         fmt = QTextCharFormat()
-        fmt.setFontFamily(style.font_family)
-        fmt.setFontPointSize(style.font_size * self._zoom_factor) # Applied zoom!
+        _MONOSPACE_STYLES = {"Code"}
+        use_override = self._display_font_override and style.name not in _MONOSPACE_STYLES
+        font_family = self._display_font_override if use_override else style.font_family
+        fmt.setFontFamily(font_family)
+        fmt.setFontPointSize(style.font_size * self._zoom_factor)
         if style.bold:
             fmt.setFontWeight(QFont.Weight.Bold)
         if style.italic:
@@ -327,15 +572,27 @@ class EditorWidget(QTextEdit):
         last_block = cursor.blockNumber() - 1 if (end_pos > start_pos and cursor.atBlockStart()) else cursor.blockNumber()
             
         cursor.beginEditBlock()
-        block_format = self._style_to_block_format(style)
         char_format = self._style_to_char_format(style)
         for i in range(first_block, last_block + 1):
             block = self.document().findBlockByNumber(i)
             if block.isValid():
+                prev_block = block.previous()
+                prev_style_name = prev_block.blockFormat().property(STYLE_NAME_PROPERTY) if prev_block.isValid() else None
                 temp_cursor = QTextCursor(block)
-                temp_cursor.setBlockFormat(block_format)
+                temp_cursor.setBlockFormat(self._style_to_block_format(style, prev_style_name))
                 temp_cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
                 temp_cursor.setCharFormat(char_format)
+        
+        # Cascade refresh to the block immediately AFTER the selection if it's Body
+        next_block = self.document().findBlockByNumber(last_block + 1)
+        if next_block.isValid():
+            next_style_name = next_block.blockFormat().property(STYLE_NAME_PROPERTY) or "Body"
+            if next_style_name == "Body":
+                next_style = self._current_doc_ref.styles.get(next_style_name)
+                if next_style:
+                    temp_cursor = QTextCursor(next_block)
+                    temp_cursor.setBlockFormat(self._style_to_block_format(next_style, style.name))
+
         cursor.endEditBlock()
         self.setTextCursor(self.textCursor())
         self._update_stats()
@@ -346,14 +603,17 @@ class EditorWidget(QTextEdit):
         block = self.document().begin()
         while block.isValid():
             text = block.text()
-            style_name = block.blockFormat().property(STYLE_NAME_PROPERTY) or "Body"
+            fmt = block.blockFormat()
+            style_name = fmt.property(STYLE_NAME_PROPERTY) or "Body"
+            drop_cap = bool(fmt.property(DROP_CAP_PROPERTY))
             if style_name == "ChapterHeader":
                 current_chapter = doc.add_chapter(text)
             else:
                 if current_chapter is None:
                     current_chapter = doc.add_chapter("Untitled")
                 if text.strip() or len(current_chapter.blocks) == 0:
-                    current_chapter.add_block(style_name, text)
+                    b = current_chapter.add_block(style_name, text)
+                    b.drop_cap = drop_cap
             block = block.next()
 
     def toggle_bold(self):
@@ -371,3 +631,161 @@ class EditorWidget(QTextEdit):
         fmt = self.currentCharFormat()
         fmt.setFontUnderline(not fmt.fontUnderline())
         self.mergeCurrentCharFormat(fmt)
+
+    def toggle_drop_cap(self):
+        if not self._current_doc_ref:
+            return
+        cursor = self.textCursor()
+        block = cursor.block()
+        fmt = block.blockFormat()
+        style_name = fmt.property(STYLE_NAME_PROPERTY)
+        if style_name != "Body":
+            return
+            
+        current_val = bool(fmt.property(DROP_CAP_PROPERTY))
+        new_val = not current_val
+        
+        cursor.beginEditBlock()
+        fmt.setProperty(DROP_CAP_PROPERTY, new_val)
+        temp_cursor = QTextCursor(block)
+        temp_cursor.setBlockFormat(fmt)
+        cursor.endEditBlock()
+        
+        # Update PortoDocument model
+        target_block_idx = block.blockNumber()
+        current_idx = 0
+        found = False
+        for chapter in self._current_doc_ref.chapters:
+            # Chapter title counts as the first block in a chapter sequence in the editor
+            if current_idx == target_block_idx:
+                break # ChapterHeader doesn't support drop_cap in model
+            current_idx += 1
+            
+            for b in chapter.blocks:
+                if current_idx == target_block_idx:
+                    b.drop_cap = new_val
+                    found = True
+                    break
+                current_idx += 1
+            if found:
+                break
+                
+        self.structure_changed.emit()
+
+    def find_next(self, text: str, case: bool = False, whole_word: bool = False, use_regex: bool = False) -> bool:
+        """Find next occurrence of text, wrapping around at end of document."""
+        if not text:
+            return False
+        flags = QTextDocument.FindFlag(0)
+        if case:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if whole_word:
+            flags |= QTextDocument.FindFlag.FindWholeWords
+
+        if use_regex:
+            pattern = QRegularExpression(text)
+            if not case:
+                pattern.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+            cursor = self.document().find(pattern, self.textCursor(), flags)
+            if cursor.isNull():
+                cursor = self.document().find(pattern, 0, flags)
+        else:
+            cursor = self.document().find(text, self.textCursor(), flags)
+            if cursor.isNull():
+                cursor = self.document().find(text, 0, flags)
+
+        if not cursor.isNull():
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def find_prev(self, text: str, case: bool = False, whole_word: bool = False, use_regex: bool = False) -> bool:
+        """Find previous occurrence of text, wrapping around at start of document."""
+        if not text:
+            return False
+        flags = QTextDocument.FindFlag.FindBackward
+        if case:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if whole_word:
+            flags |= QTextDocument.FindFlag.FindWholeWords
+
+        if use_regex:
+            pattern = QRegularExpression(text)
+            if not case:
+                pattern.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+            cursor = self.document().find(pattern, self.textCursor(), flags)
+            if cursor.isNull():
+                end = QTextCursor(self.document())
+                end.movePosition(QTextCursor.MoveOperation.End)
+                cursor = self.document().find(pattern, end, flags)
+        else:
+            cursor = self.document().find(text, self.textCursor(), flags)
+            if cursor.isNull():
+                end = QTextCursor(self.document())
+                end.movePosition(QTextCursor.MoveOperation.End)
+                cursor = self.document().find(text, end, flags)
+
+        if not cursor.isNull():
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def replace_current(self, find_text: str, replace_text: str, case: bool = False, whole_word: bool = False, use_regex: bool = False) -> bool:
+        """Replace current selection if it matches, then advance to next match."""
+        if not find_text:
+            return False
+        cursor = self.textCursor()
+        selected = cursor.selectedText()
+
+        if use_regex:
+            pattern = QRegularExpression(find_text)
+            if not case:
+                pattern.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+            matched = pattern.match(selected).hasMatch()
+        else:
+            matched = (selected == find_text) if case else (selected.lower() == find_text.lower())
+
+        if matched:
+            cursor.insertText(replace_text)
+            self.setTextCursor(cursor)
+
+        self.find_next(find_text, case, whole_word, use_regex)
+        return matched
+
+    def replace_all(self, find_text: str, replace_text: str, case: bool = False, whole_word: bool = False, use_regex: bool = False) -> int:
+        """Replace all occurrences. Returns count of replacements made."""
+        if not find_text:
+            return 0
+        flags = QTextDocument.FindFlag(0)
+        if case:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if whole_word:
+            flags |= QTextDocument.FindFlag.FindWholeWords
+
+        search_cursor = QTextCursor(self.document())
+        search_cursor.movePosition(QTextCursor.MoveOperation.Start)
+        search_cursor.beginEditBlock()
+        count = 0
+
+        if use_regex:
+            pattern = QRegularExpression(find_text)
+            if not case:
+                pattern.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+            while True:
+                found = self.document().find(pattern, search_cursor, flags)
+                if found.isNull():
+                    break
+                found.insertText(replace_text)
+                search_cursor = found
+                count += 1
+        else:
+            while True:
+                found = self.document().find(find_text, search_cursor, flags)
+                if found.isNull():
+                    break
+                found.insertText(replace_text)
+                search_cursor = found
+                count += 1
+
+        search_cursor.endEditBlock()
+        return count

@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class AppSettings:
-    log_level: str = "detailed"         # "detailed" | "light" | "none"
+    log_level: str = "none"               # "detailed" | "light" | "none"
     last_directory: str = ""
     last_format: str = "epub"           # "epub" | "md" | "docx"
     window_width: int = 1200
@@ -21,11 +21,15 @@ class AppSettings:
     editor_margin_left: int = 50
     editor_margin_right: int = 50
     dynamic_margins: bool = True
-    max_content_width: int = 600
+    max_content_width: int = 65
     autosave_interval_minutes: int = 5
+    emergency_backup_enabled: bool = False
     recent_files: list = field(default_factory=list)
     projects_dir: str = field(default_factory=lambda: PROJECTS_DIR)
     default_max_backups: int = DEFAULT_MAX_BACKUPS
+    show_beta_warning: bool = True
+    beta_warning_initials: str = ""
+    export_platform: str = "kindle"
 
     def load(self) -> "AppSettings":
         try:
@@ -46,9 +50,13 @@ class AppSettings:
             self.dynamic_margins      = bool(data.get("dynamic_margins", self.dynamic_margins))
             self.max_content_width    = int(data.get("max_content_width", self.max_content_width))
             self.autosave_interval_minutes = int(data.get("autosave_interval_minutes", self.autosave_interval_minutes))
+            self.emergency_backup_enabled  = bool(data.get("emergency_backup_enabled", self.emergency_backup_enabled))
             self.recent_files         = data.get("recent_files", self.recent_files)
             self.projects_dir         = data.get("projects_dir", self.projects_dir)
             self.default_max_backups  = int(data.get("default_max_backups", self.default_max_backups))
+            self.show_beta_warning    = bool(data.get("show_beta_warning", self.show_beta_warning))
+            self.beta_warning_initials = data.get("beta_warning_initials", self.beta_warning_initials)
+            self.export_platform      = data.get("export_platform", self.export_platform)
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             pass
         logger.debug("Settings loaded")
@@ -73,9 +81,13 @@ class AppSettings:
                     "dynamic_margins":      self.dynamic_margins,
                     "max_content_width":    self.max_content_width,
                     "autosave_interval_minutes": self.autosave_interval_minutes,
+                    "emergency_backup_enabled": self.emergency_backup_enabled,
                     "recent_files":         self.recent_files,
                     "projects_dir":         self.projects_dir,
                     "default_max_backups":  self.default_max_backups,
+                    "show_beta_warning":    self.show_beta_warning,
+                    "beta_warning_initials": self.beta_warning_initials,
+                    "export_platform":      self.export_platform,
                 }, f, indent=2)
             logger.debug("Settings saved")
         except Exception as exc:

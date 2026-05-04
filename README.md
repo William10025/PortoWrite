@@ -2,9 +2,11 @@
 
 A professional WYSIWYG ebook editor for Windows designed to streamline the novel writing and publishing workflow. Create, edit, and export books to EPUB, Markdown, and DOCX formats with sophisticated styling, metadata management, and Kindle preview.
 
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-0.3.0--beta-blue)
+![License](https://img.shields.io/badge/license-Proprietary-red)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-blue)
+
+> **Beta Release** — All features are available to all users during the beta. See [TIERS.md](TIERS.md) for the Free / Pro-Donation / Commercial licensing model.
 
 ## Features
 
@@ -14,8 +16,15 @@ A professional WYSIWYG ebook editor for Windows designed to streamline the novel
 - **Chapter Organization** — Organize your novel into chapters with automatic numbering and hierarchy
 - **Style System** — ChapterHeader, SubHeader, Body, BlockQuote, and more. Create custom styles with full control over font, size, color, alignment, spacing
 
+### Kindle & Publishing
+- **Kindle-Safe CSS** — Bookerly font fallback, justified text, hyphens, relative em units for perfect e-reader rendering
+- **Scene Breaks** — Insert ⚬ ⚬ ⚬ visual breaks (Ctrl+Shift+Enter); exports as `<hr class="SceneBreak">`
+- **Drop Caps** — Right-click any Body paragraph to toggle a decorative first-letter drop cap
+- **Auto-Indent** — First paragraph after a heading or scene break has no indent automatically
+- **Find & Replace** — Global search across all chapters with regex, case-sensitive, and whole-word support (Ctrl+F / Ctrl+H)
+
 ### Quality & Publishing
-- **EPUB Validation** — Automatic validation on export with detailed error/warning reporting
+- **EPUB Validation** — Automatic EPUBCheck validation on export with detailed error/warning reporting
 - **Metadata Management** — ISBN, publisher, series information, keywords, contributors with Dublin Core OPF mapping
 - **Table of Contents** — Auto-generate from chapter titles and headings, manually edit for publication
 - **Spell Checker** — Real-time spell checking with user dictionary support
@@ -35,7 +44,7 @@ A professional WYSIWYG ebook editor for Windows designed to streamline the novel
 ### Installation
 
 #### Option 1: Download Executable (Easiest)
-1. Download `PortoWrite-v0.1.0-windows.zip` from [Releases](https://github.com/yourusername/portowrite/releases)
+1. Download `PortoWrite-v0.3.0-beta-windows.zip` from [Releases](https://github.com/yourusername/portowrite/releases)
 2. Extract the ZIP file
 3. Run `PortoWrite.exe`
 4. ✨ Start writing!
@@ -147,9 +156,9 @@ pyinstaller portowrite.spec
 
 ### Project Status
 
-Current version: **0.1.0 (Alpha)**
+Current version: **0.1.0 (Alpha)** | Next: **0.2.0 (Phase 1+2)**
 
-**Completed Features:**
+**v0.1.0 — Completed Features:**
 - ✅ WYSIWYG editor with style system
 - ✅ EPUB, Markdown, DOCX export
 - ✅ EPUB validation
@@ -159,17 +168,32 @@ Current version: **0.1.0 (Alpha)**
 - ✅ Spell checker
 - ✅ Project backup system
 
-**In Progress:**
-- 🔄 Platform-specific optimizations (Kobo, Apple Books)
+**v0.2.0 — In Progress (Phase 1+2 UX Improvements):**
+- 🔄 Display Font Override — render display fonts without changing Kindle export
+- 🔄 Heading1/Heading2 Styles — new built-in styles (aliases for chapter/subheader)
+- 🔄 Right-Click Context Menus — edit/duplicate/delete styles from style panel
+- 🔄 Per-Paragraph Formatting — adjust spacing for selected paragraphs via right-click
+- 🔄 Cursor Position Restore — remember last edit position per project
+- 🔄 Status Bar Enhancements — word count with commas, last modified time, session timer
+- 🔄 Active Typing Timer — track writing time with 5-minute idle detection
+- 🔄 Font Toggle — View menu to switch between display and Kindle fonts
+- 🔄 Emergency Backup Toggle — forced backup on close even if user declines save
 
-**Future Roadmap:**
-- 📋 Advanced: Find & Replace
-- 📋 Advanced: Track Changes
-- 📋 Advanced: Outline mode
-- 📋 Distribution: MSI installer
-- 📋 Mobile: iOS/Android reader apps
+**v0.3.0 — Planned (Phase 3 Kindle-Native Features):**
+- 📋 Scene Breaks UI — visual break markers with auto-conversion to `<hr>`
+- 📋 Drop Caps — per-paragraph decorative first-letter enlargement
+- 📋 Kindle-Safe CSS — optimized export with relative units and `@media amzn-kf8`
+- 📋 Auto-Indent Logic — zero indent after headings and scene breaks (automatic)
+- 📋 Hyphens Support — enable soft-hyphenation in EPUB export
+- 📋 Platform Optimization — Kobo and Apple Books export profiles
 
-See [EPICS.md](EPICS.md) for detailed feature breakdown.
+**v0.4+ — Future (Phase 4 Advanced Features):**
+- 📋 Footnotes/Endnotes — linked footnotes with auto-numbering and backlinks
+- 📋 Hyperlinks — create internal (TOC) and external URL links with UI
+- 📋 Find & Replace — global search across all chapters with regex support
+- 📋 Track Changes — change tracking and review mode
+
+See [EPICS.md](EPICS.md) for detailed feature breakdown and [agent.md](agent.md) for development guidelines.
 
 ## Testing
 

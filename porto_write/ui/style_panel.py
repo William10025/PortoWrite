@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Signal, Qt
 from porto_write.styles import StyleDefinition, StyleRegistry
+from porto_write.licensing import is_pro
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,12 @@ class StylePanel(QWidget):
         self.edit_btn.clicked.connect(self._on_edit_style)
         self.del_btn.clicked.connect(self._on_delete_style)
         
+        if not is_pro():
+            self.add_btn.setEnabled(False)
+            self.add_btn.setToolTip("Pro feature — upgrade to use custom styles")
+            self.del_btn.setEnabled(False)
+            self.del_btn.setToolTip("Pro feature — upgrade to use custom styles")
+            
         btn_layout.addWidget(self.add_btn)
         btn_layout.addWidget(self.edit_btn)
         btn_layout.addWidget(self.del_btn)
@@ -121,3 +128,57 @@ class StylePanel(QWidget):
         )
         if res == QMessageBox.StandardButton.Yes:
             self.style_deleted.emit(style_name)
+
+    def _show_context_menu(self, pos):
+        item = self.style_list.itemAt(pos)
+        if not item: return
+
+        style_name = item.text()
+        menu = QMenu(self)
+        
+        apply_action = menu.addAction("Apply Style")
+        menu.addSeparator()
+        edit_action = menu.addAction("Edit Style...")
+        duplicate_action = menu.addAction("Duplicate Style")
+        delete_action = menu.addAction("Delete Style")
+        
+        if self.registry.is_builtin(style_name):
+            delete_action.setEnabled(False)
+            
+        if not is_pro():
+            duplicate_action.setEnabled(False)
+            duplicate_action.setToolTip("Pro feature — upgrade to use custom styles")
+            delete_action.setEnabled(False)
+            delete_action.setToolTip("Pro feature — upgrade to use custom styles")
+            
+        action = menu.exec(self.style_list.mapToGlobal(pos))
+        
+        if action == apply_action:
+            self._on_item_clicked(item)
+        elif action == edit_action:
+            self.style_list.setCurrentItem(item)
+            self._on_edit_style()
+        elif action == duplicate_action:
+            self.style_list.setCurrentItem(item)
+            self._on_duplicate_style()
+        elif action == delete_action:
+            self.style_list.setCurrentItem(item)
+            self._on_delete_style()
+
+    def _on_duplicate_style(self):
+        item = self.style_list.currentItem()
+        if not item: return
+        
+        style_name = item.text()
+        base_style = self.registry.get(style_name)
+        if not base_style: return
+        
+        new_style = copy.deepcopy(base_style)
+        new_style.name = f"{style_name} Copy"
+        
+        from porto_write.ui.dialogs import StyleEditorDialog
+        dlg = StyleEditorDialog(new_style, is_builtin=False, parent=self)
+        dlg.setWindowTitle("Duplicate Style")
+        if dlg.exec():
+            self.style_added.emit(dlg.get_data())
+

@@ -359,6 +359,34 @@ def test_editor_sync():
     return _pass("editor_sync")
 
 
+def test_style_application():
+    from PySide6.QtWidgets import QApplication
+    from porto_write.ui.editor_widget import EditorWidget
+    from porto_write.styles import StyleRegistry
+    from porto_write.constants import STYLE_NAME_PROPERTY
+    import sys
+
+    app = QApplication.instance()
+    if not app:
+        app = QApplication(sys.argv)
+
+    editor = EditorWidget()
+    registry = StyleRegistry()
+
+    styles_to_test = ["Body", "ChapterHeader", "SubHeader", "BlockQuote", "Heading1", "Heading2"]
+
+    for style_name in styles_to_test:
+        style = registry.get(style_name)
+        assert style is not None, f"Built-in style '{style_name}' not found in registry"
+        editor.apply_style(style)
+        cursor = editor.textCursor()
+        block_format = cursor.blockFormat()
+        assert block_format.property(STYLE_NAME_PROPERTY) == style_name, \
+            f"STYLE_NAME_PROPERTY not set correctly for '{style_name}'"
+
+    return _pass("style_application")
+
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
@@ -402,6 +430,7 @@ SPELL_TESTS = [
 UI_TESTS = [
     test_ui_smoke,
     test_editor_sync,
+    test_style_application,
 ]
 
 

@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 class TextBlock:
     style_name: str
     text: str
+    drop_cap: bool = False
 
 
 @dataclass

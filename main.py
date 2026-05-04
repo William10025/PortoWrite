@@ -7,7 +7,7 @@ from porto_write.constants import APP_NAME, APP_VERSION
 from porto_write.logger import setup_logging
 from porto_write.settings import AppSettings
 from porto_write.ui.main_window import MainWindow
-from porto_write.ui.dialogs import ProjectPickerDialog
+from porto_write.ui.dialogs import ProjectPickerDialog, BetaWarningDialog
 
 logger = logging.getLogger("porto_write.main")
 
@@ -57,6 +57,15 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
+
+    # 4. Show Beta Warning if enabled
+    if settings.show_beta_warning:
+        from PySide6.QtWidgets import QDialog
+        logger.debug("Showing BetaWarningDialog...")
+        dlg = BetaWarningDialog()
+        if dlg.exec() != QDialog.Accepted:
+            logger.info("Beta warning rejected, exiting.")
+            sys.exit(0)
 
     try:
         # Show project picker first

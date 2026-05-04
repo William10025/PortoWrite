@@ -52,6 +52,39 @@ dictionaries/
 *.log
 run.bat
 
+# Agent/session internal files (not for public repo)
+CLAUDE.md
+NEXT_SESSION.md
+GEMINI_HANDOFF_PHASE3.md
+BACKUPS.md
+agent.md
+OLLAMA_*.md
+spec_*.txt
+s16.2_spec.txt
+ollama_Modelfile
+ideas.md
+IDEAS_CONSOLIDATED.md
+recomend.md
+PROJECT_STATUS_REPORT.md
+Layout.md
+kindle.md
+kindleDisplay.md
+KINDLE_GUIDELINES.md
+INDEX.md
+start.md
+TIERS.md
+
+# Auto-generated — regenerate with generate_index.py
+CODE_INDEX.md
+
+# Ollama draft output
+fix_loop_output/
+
+# Misc
+image.jpg
+*.jpg
+*.png
+
 # GUI backup
 *.ui~
 

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PortoWrite Spike</title>
+    <link rel="stylesheet" href="styles.css">
+    <!-- TipTap v2 UMD bundles (CDN for spike; replace with local bundle for production) -->
+    <script src="https://cdn.jsdelivr.net/npm/@tiptap/core@2.4.0/dist/tiptap-core.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tiptap/pm@2.4.0/dist/tiptap-pm.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tiptap/starter-kit@2.4.0/dist/tiptap-starter-kit.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tiptap/extension-paragraph@2.4.0/dist/tiptap-extension-paragraph.umd.js"></script>
+</head>
+<body>
+    <div id="toolbar">
+        <button onclick="setStyle('body')">Body</button>
+        <button onclick="setStyle('chapter')">Chapter</button>
+        <button onclick="setStyle('heading2')">Heading 2</button>
+        <button onclick="toggleDropCap()">Drop Cap</button>
+        <button onclick="runStyleBench()">Benchmark Style Update</button>
+        <span id="status"></span>
+    </div>
+    <div id="editor"></div>
+    <script src="editor.js"></script>
+</body>
+</html>

@@ -40,7 +40,170 @@ def _add_document_metadata_to_epub(doc: PortoDocument, book: epub.EpubBook) -> N
         if name:
             book.add_metadata('DC', 'creator' if role == 'author' else 'contributor', name)
 
-def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, options: dict = None) -> ValidationResult:
+def _generate_css_kobo(registry: StyleRegistry) -> str:
+    """Kobo-optimized CSS: Georgia font stack, epub-hyphens, no amzn media queries."""
+    lines = []
+    base_size = 12.0
+
+    lines.extend([
+        "body {",
+        "  font-family: 'Georgia', 'Palatino Linotype', 'Times New Roman', serif;",
+        "  font-size: 1em;",
+        "  line-height: 1.5;",
+        "  margin: 0;",
+        "  padding: 0;",
+        "}",
+        "",
+    ])
+
+    for style in registry.all():
+        lines.append(f".{style.name} {{")
+        lines.append(f"  font-family: '{style.font_family}', serif;")
+        em_size = style.font_size / base_size
+        lines.append(f"  font-size: {em_size:.2f}em;")
+        if style.bold:
+            lines.append("  font-weight: bold;")
+        if style.italic:
+            lines.append("  font-style: italic;")
+        if style.underline:
+            lines.append("  text-decoration: underline;")
+        align_map = {"left": "left", "center": "center", "right": "right", "justify": "justify"}
+        text_align = align_map.get(style.alignment, "left")
+        if style.name in ("Body", "BlockQuote"):
+            text_align = "justify"
+            lines.append("  hyphens: auto;")
+            lines.append("  -epub-hyphens: auto;")
+            lines.append("  -webkit-hyphens: auto;")
+            lines.append("  adobe-hyphenate: auto;")
+        lines.append(f"  text-align: {text_align};")
+        lines.append(f"  line-height: {style.line_height:.2f};")
+        lines.append(f"  margin-top: {style.space_before / base_size:.2f}em;")
+        lines.append(f"  margin-bottom: {style.space_after / base_size:.2f}em;")
+        if style.page_break_before:
+            lines.append("  page-break-before: always;")
+        if style.page_break_after:
+            lines.append("  page-break-after: always;")
+        lines.append("}")
+        lines.append("")
+
+    lines.extend([
+        "p.Body {",
+        "  text-indent: 1.5em;",
+        "}",
+        "",
+        "h1 + p, h2 + p, h3 + p, hr + p {",
+        "  text-indent: 0 !important;",
+        "}",
+        "",
+        "hr.SceneBreak {",
+        "  border: none;",
+        "  text-align: center;",
+        "  margin: 1.5em auto;",
+        "}",
+        "hr.SceneBreak::after {",
+        "  content: '⚬ ⚬ ⚬';",
+        "  font-size: 1em;",
+        "  letter-spacing: 0.5em;",
+        "}",
+        "",
+        "p.drop-cap::first-letter {",
+        "  font-size: 3em;",
+        "  font-weight: bold;",
+        "  float: left;",
+        "  line-height: 0.8;",
+        "  margin-right: 0.05em;",
+        "  margin-top: 0.1em;",
+        "}",
+        "",
+        "@media all {",
+        "  body { -webkit-text-size-adjust: none; }",
+        "}",
+    ])
+    return "\n".join(lines)
+
+
+def _generate_css_apple_books(registry: StyleRegistry) -> str:
+    """Apple Books-optimized CSS: system font stack, webkit-hyphens, no amzn media queries."""
+    lines = []
+    base_size = 12.0
+
+    lines.extend([
+        "body {",
+        "  font-family: '-apple-system', 'Georgia', 'Times New Roman', serif;",
+        "  font-size: 1em;",
+        "  line-height: 1.5;",
+        "  margin: 0;",
+        "  padding: 0;",
+        "}",
+        "",
+    ])
+
+    for style in registry.all():
+        lines.append(f".{style.name} {{")
+        lines.append(f"  font-family: '{style.font_family}', serif;")
+        em_size = style.font_size / base_size
+        lines.append(f"  font-size: {em_size:.2f}em;")
+        if style.bold:
+            lines.append("  font-weight: bold;")
+        if style.italic:
+            lines.append("  font-style: italic;")
+        if style.underline:
+            lines.append("  text-decoration: underline;")
+        align_map = {"left": "left", "center": "center", "right": "right", "justify": "justify"}
+        text_align = align_map.get(style.alignment, "left")
+        if style.name in ("Body", "BlockQuote"):
+            text_align = "justify"
+            lines.append("  hyphens: auto;")
+            lines.append("  -webkit-hyphens: auto;")
+            lines.append("  adobe-hyphenate: auto;")
+        lines.append(f"  text-align: {text_align};")
+        lines.append(f"  line-height: {style.line_height:.2f};")
+        lines.append(f"  margin-top: {style.space_before / base_size:.2f}em;")
+        lines.append(f"  margin-bottom: {style.space_after / base_size:.2f}em;")
+        if style.page_break_before:
+            lines.append("  page-break-before: always;")
+        if style.page_break_after:
+            lines.append("  page-break-after: always;")
+        lines.append("}")
+        lines.append("")
+
+    lines.extend([
+        "p.Body {",
+        "  text-indent: 1.5em;",
+        "}",
+        "",
+        "h1 + p, h2 + p, h3 + p, hr + p {",
+        "  text-indent: 0 !important;",
+        "}",
+        "",
+        "hr.SceneBreak {",
+        "  border: none;",
+        "  text-align: center;",
+        "  margin: 1.5em auto;",
+        "}",
+        "hr.SceneBreak::after {",
+        "  content: '⚬ ⚬ ⚬';",
+        "  font-size: 1em;",
+        "  letter-spacing: 0.5em;",
+        "}",
+        "",
+        "p.drop-cap::first-letter {",
+        "  font-size: 3em;",
+        "  font-weight: bold;",
+        "  float: left;",
+        "  line-height: 0.8;",
+        "  margin-right: 0.05em;",
+        "  margin-top: 0.1em;",
+        "}",
+        "",
+        "@media all {",
+        "  html { -webkit-text-size-adjust: 100%; }",
+        "}",
+    ])
+    return "\n".join(lines)
+
+
+def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, options: dict = None, platform: str = "kindle") -> ValidationResult:
     """Export a PortoDocument to an EPUB file and validate.
 
     Returns ValidationResult with validation status, errors, and warnings.
@@ -70,8 +233,12 @@ def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, opt
         else:
             logger.warning("Cover image metadata found but file missing: %s", full_cover_path)
 
-    # 2. Styles (CSS)
-    css_content = _generate_css(doc.styles)
+    # 2. Styles (CSS) — platform-specific
+    _css_generators = {
+        "kobo": _generate_css_kobo,
+        "apple_books": _generate_css_apple_books,
+    }
+    css_content = _css_generators.get(platform, _generate_css)(doc.styles)
     style_item = epub.EpubItem(
         uid="style_nav",
         file_name="style/style.css",
@@ -98,13 +265,27 @@ def export_epub(doc: PortoDocument, file_path: str, project_dir: str = None, opt
             content += f'<h1 class="ChapterHeader">{chapter.title}</h1>'
             
         for block in chapter.blocks:
-            if block.style_name == "SubHeader":
-                content += f'<h2 class="SubHeader">{block.text}</h2>'
-            elif block.style_name == "ChapterHeader":
-                # Fallback for header blocks that aren't the main title
-                content += f'<h1 class="ChapterHeader">{block.text}</h1>'
+            if block.style_name == "PageBreak":
+                content += '<p style="page-break-before:always;"> </p>'
+            elif block.style_name == "SceneBreak":
+                content += '<hr class="SceneBreak" />'
+            elif block.style_name in ("SubHeader", "Heading2"):
+                content += f'<h2 class="{block.style_name}">{block.text}</h2>'
+            elif block.style_name in ("ChapterHeader", "Heading1"):
+                content += f'<h1 class="{block.style_name}">{block.text}</h1>'
+            elif block.style_name in ("Heading3",):
+                content += f'<h3 class="{block.style_name}">{block.text}</h3>'
+            elif block.style_name in ("Heading4",):
+                content += f'<h4 class="{block.style_name}">{block.text}</h4>'
+            elif block.style_name in ("Heading5",):
+                content += f'<h5 class="{block.style_name}">{block.text}</h5>'
+            elif block.style_name in ("Heading6",):
+                content += f'<h6 class="{block.style_name}">{block.text}</h6>'
             else:
-                content += f'<p class="{block.style_name}">{block.text}</p>'
+                css_class = block.style_name
+                if block.drop_cap and block.style_name == "Body":
+                    css_class = "Body drop-cap"
+                content += f'<p class="{css_class}">{block.text}</p>'
             
         epub_chap.content = (
             f'<?xml version="1.0" encoding="utf-8"?>\n'
@@ -199,9 +380,19 @@ def import_epub(file_path: str) -> PortoDocument:
                 
                 if tag == "h1":
                     if text != title:
-                        chapter.add_block("ChapterHeader", text)
+                        resolved = style_name if style_name in ("ChapterHeader", "Heading1") else "ChapterHeader"
+                        chapter.add_block(resolved, text)
                 elif tag == "h2":
-                    chapter.add_block("SubHeader", text)
+                    resolved = style_name if style_name in ("SubHeader", "Heading2") else "SubHeader"
+                    chapter.add_block(resolved, text)
+                elif tag == "h3":
+                    chapter.add_block(style_name or "Heading3", text)
+                elif tag == "h4":
+                    chapter.add_block(style_name or "Heading4", text)
+                elif tag == "h5":
+                    chapter.add_block(style_name or "Heading5", text)
+                elif tag == "h6":
+                    chapter.add_block(style_name or "Heading6", text)
                 elif tag == "p":
                     chapter.add_block(style_name or "Body", text)
             
@@ -209,41 +400,93 @@ def import_epub(file_path: str) -> PortoDocument:
     return doc
 
 def _generate_css(registry: StyleRegistry) -> str:
-    """Convert StyleRegistry to CSS string using relative em units."""
+    """Convert StyleRegistry to Kindle-optimized CSS string using relative em units."""
     lines = []
-    # Kindle recommends 12pt as the base size (1em)
     base_size = 12.0
-    
+
+    lines.extend([
+        "body {",
+        "  font-family: 'Bookerly', 'Georgia', 'Times New Roman', serif;",
+        "  font-size: 1em;",
+        "  line-height: 1.5;",
+        "  margin: 0;",
+        "  padding: 0;",
+        "}",
+        "",
+    ])
+
     for style in registry.all():
         lines.append(f".{style.name} {{")
         lines.append(f"  font-family: '{style.font_family}', serif;")
-        
-        # Relative font size
+
         em_size = style.font_size / base_size
         lines.append(f"  font-size: {em_size:.2f}em;")
-        
+
         if style.bold:
             lines.append("  font-weight: bold;")
         if style.italic:
             lines.append("  font-style: italic;")
         if style.underline:
             lines.append("  text-decoration: underline;")
-            
+
         align_map = {"left": "left", "center": "center", "right": "right", "justify": "justify"}
-        lines.append(f"  text-align: {align_map.get(style.alignment, 'left')};")
-        
-        # Line height
-        lines.append(f"  line-height: {style.line_height};")
-        
-        # Margins in em for scaling
+        text_align = align_map.get(style.alignment, "left")
+        if style.name in ("Body", "BlockQuote"):
+            text_align = "justify"
+            lines.append("  hyphens: auto;")
+            lines.append("  -webkit-hyphens: auto;")
+            lines.append("  adobe-hyphenate: auto;")
+        lines.append(f"  text-align: {text_align};")
+
+        lines.append(f"  line-height: {style.line_height:.2f};")
         lines.append(f"  margin-top: {style.space_before / base_size:.2f}em;")
         lines.append(f"  margin-bottom: {style.space_after / base_size:.2f}em;")
-        
+
         if style.page_break_before:
             lines.append("  page-break-before: always;")
         if style.page_break_after:
             lines.append("  page-break-after: always;")
-            
+
         lines.append("}")
         lines.append("")
+
+    lines.extend([
+        "p.Body {",
+        "  text-indent: 1.5em;",
+        "}",
+        "",
+        "h1 + p, h2 + p, h3 + p, hr + p {",
+        "  text-indent: 0 !important;",
+        "}",
+        "",
+        "hr.SceneBreak {",
+        "  border: none;",
+        "  text-align: center;",
+        "  margin: 1.5em auto;",
+        "}",
+        "hr.SceneBreak::after {",
+        "  content: '⚬ ⚬ ⚬';",
+        "  font-size: 1em;",
+        "  letter-spacing: 0.5em;",
+        "}",
+        "",
+        "p.drop-cap::first-letter {",
+        "  font-size: 3em;",
+        "  font-weight: bold;",
+        "  float: left;",
+        "  line-height: 0.8;",
+        "  margin-right: 0.05em;",
+        "  margin-top: 0.1em;",
+        "}",
+        "",
+        "@media amzn-kf8 {",
+        "  body { font-size: 1em; }",
+        "  p { orphans: 2; widows: 2; }",
+        "}",
+        "",
+        "@media amzn-mobi {",
+        "  p { text-indent: 1.5em; margin: 0; }",
+        "}",
+    ])
+
     return "\n".join(lines)

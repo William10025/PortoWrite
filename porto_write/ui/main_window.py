@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import datetime
 from PySide6.QtWidgets import (
     QMainWindow, QLabel, QMenu, QMessageBox, QDockWidget,
     QDialog, QFileDialog, QSplitter
@@ -18,8 +19,10 @@ from porto_write.ui.editor_widget import EditorWidget, SpellCheckHighlighter
 from porto_write.ui.style_panel import StylePanel
 from porto_write.ui.chapter_sidebar import ChapterSidebar
 from porto_write.ui.toolbar import EditorToolbar
-from porto_write.ui.dialogs import DisplayPreferencesDialog
+from porto_write.ui.dialogs import DisplayPreferencesDialog, FindReplaceDialog, AboutDialog, UpgradeDialog
+from porto_write.ui.dialogs.licence_key_dialog import LicenceKeyDialog
 from porto_write.ui.kindle_preview import KindlePreviewWidget, KINDLE_THEMES
+from porto_write.licensing import is_pro, is_commercial, get_edition_label, get_edition, Edition, deactivate_licence
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +51,19 @@ class MainWindow(QMainWindow):
         self.preview_timer.setInterval(1000) # 1 second delay
         self.preview_timer.timeout.connect(self._update_preview)
 
+        self._find_replace_dlg = None
         self._setup_ui()
-        
+
+        # Typing Timer + Idle Detection (must be before signal connections)
+        self._session_seconds: int = self.project.doc.get_metadata("session_seconds", 0)
+        self._typing_timer = QTimer(self)
+        self._typing_timer.setInterval(1000)
+        self._typing_timer.timeout.connect(self._on_typing_tick)
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setSingleShot(True)
+        self._idle_timer.setInterval(300_000)
+        self._idle_timer.timeout.connect(self._on_idle_timeout)
+
         # Initialize Services with strong references
         try:
             self.spell_checker = SpellChecker()
@@ -71,26 +85,13 @@ class MainWindow(QMainWindow):
         self.style_panel.style_updated.connect(self._on_style_updated)
         self.style_panel.style_deleted.connect(self._on_style_deleted)
         self.chapter_sidebar.chapter_selected.connect(self.editor.scroll_to_chapter)
+        self.editor.style_updated.connect(self._on_style_updated)
         
-        # Load document into editor
-        self.editor.load_document(self.project.doc)
-        
-        # Apply display preferences
-        self._apply_display_preferences()
-        
-        # Restore zoom level
-        if self.settings.zoom_steps != 0:
-            if self.settings.zoom_steps > 0:
-                self.editor.zoomIn(self.settings.zoom_steps)
-            else:
-                self.editor.zoomOut(-self.settings.zoom_steps)
-            # Synchronize internal steps in widget
-            self.editor.set_zoom_steps(self.settings.zoom_steps)
+        # Setup Auto-Save Timer
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.timeout.connect(self._on_autosave)
+        self._restart_autosave_timer()
 
-        # Populate style panel and toolbar
-        self.style_panel.refresh(self.project.doc.styles)
-        self.toolbar.refresh_styles(self.project.doc.styles.names())
-        
         # Toolbar actions
         self.toolbar.bold_action.triggered.connect(self.editor.toggle_bold)
         self.toolbar.italic_action.triggered.connect(self.editor.toggle_italic)
@@ -105,11 +106,21 @@ class MainWindow(QMainWindow):
         # Update toolbar button states based on cursor
         self.editor.cursorPositionChanged.connect(self._update_toolbar_states)
         
-        # Setup Auto-Save Timer
-        self.autosave_timer = QTimer(self)
-        self.autosave_timer.timeout.connect(self._on_autosave)
-        self._restart_autosave_timer()
+        # Apply display preferences
+        self._apply_display_preferences()
+
+        # Load initial project
+        self._load_project(self.project)
         
+        # Restore zoom level
+        if self.settings.zoom_steps != 0:
+            if self.settings.zoom_steps > 0:
+                self.editor.zoomIn(self.settings.zoom_steps)
+            else:
+                self.editor.zoomOut(-self.settings.zoom_steps)
+            # Synchronize internal steps in widget
+            self.editor.set_zoom_steps(self.settings.zoom_steps)
+
         logger.debug("MainWindow initialized for project: %s", self.project.name)
 
     def _update_title(self):
@@ -141,14 +152,19 @@ class MainWindow(QMainWindow):
         if not self.is_dirty:
             self.is_dirty = True
             self._update_title()
-        
-        # Trigger debounced preview update if visible
+
+        self.project.doc.set_metadata("last_modified", datetime.now().isoformat())
+        self._update_modified_label()
+
+        if not self._typing_timer.isActive():
+            self._typing_timer.start()
+        self._idle_timer.start()
+
         if self.preview.isVisible():
             self.preview_timer.start()
 
     def _update_stats_display(self, words: int, chars: int):
-        """Update the word and character count display in the status bar."""
-        self.stats_label.setText(f"Words: {words} | Chars: {chars}")
+        self.stats_label.setText(f"Words: {words:,} | Chars: {chars:,}")
 
     def _on_toolbar_style_selected(self, index: int):
         style_name = self.toolbar.style_combo.currentText()
@@ -190,20 +206,22 @@ class MainWindow(QMainWindow):
             self.style_panel.blockSignals(False)
 
     def _apply_display_preferences(self):
-        """Apply user font and color preferences to the editor."""
         palette = self.editor.palette()
         palette.setColor(QPalette.ColorRole.Text, QColor(self.settings.display_text_color))
         palette.setColor(QPalette.ColorRole.Base, QColor(self.settings.display_bg_color))
         self.editor.setPalette(palette)
-        
-        # Dynamic Margins
+
         if self.settings.dynamic_margins:
             self.editor.set_max_content_width(self.settings.max_content_width)
         else:
             self.editor.set_max_content_width(None)
-            
+
         self.editor.set_visual_margins(self.settings.editor_margin_left, self.settings.editor_margin_right)
-        
+
+        # Apply display font override (if Kindle Font toggle is off)
+        if not getattr(self, '_kindle_font_mode', False):
+            self.editor.set_display_font_override(self.settings.editor_font)
+
         self._check_kindle_font()
 
     def _check_kindle_font(self):
@@ -217,32 +235,75 @@ class MainWindow(QMainWindow):
             self.statusBar().setStyleSheet("")
 
     def _on_zoom_changed(self, factor: float):
-        # In our implementation, factor is actually the zoom steps (int)
         self.settings.zoom_steps = int(factor)
-        # We don't save to disk on every wheel notch to avoid I/O spam, 
-        # but it will be saved on window close.
         logger.debug("Zoom level: %d steps", self.settings.zoom_steps)
+
+    def _on_typing_tick(self):
+        self._session_seconds += 1
+        h = self._session_seconds // 3600
+        m = (self._session_seconds % 3600) // 60
+        s = self._session_seconds % 60
+        self.timer_label.setText(f"⏱ {h}:{m:02d}:{s:02d}")
+
+    def _on_idle_timeout(self):
+        self._typing_timer.stop()
+        logger.debug("Idle timeout — typing timer stopped at %d seconds", self._session_seconds)
+
+    def _update_modified_label(self):
+        iso = self.project.doc.get_metadata("last_modified", "")
+        if iso:
+            try:
+                dt = datetime.fromisoformat(iso)
+                self.modified_label.setText(f"Modified: {dt.strftime('%H:%M')}")
+            except (ValueError, TypeError):
+                self.modified_label.setText("")
+        else:
+            self.modified_label.setText("")
+
+    def _restore_cursor_position(self):
+        pos = self.project.doc.get_metadata("cursor_char_pos", 0)
+        if pos:
+            max_pos = max(0, self.editor.document().characterCount() - 1)
+            cursor = self.editor.textCursor()
+            cursor.setPosition(min(pos, max_pos))
+            self.editor.setTextCursor(cursor)
+            self.editor.ensureCursorVisible()
+
+    def _on_kindle_font_toggled(self, checked: bool):
+        self._kindle_font_mode = checked
+        if checked:
+            self.editor.set_display_font_override(None)
+        else:
+            self.editor.set_display_font_override(self.settings.editor_font)
 
     def _on_display_prefs(self):
         dlg = DisplayPreferencesDialog(
             self, 
             self.settings.editor_font,
+            self.settings.editor_font_size,
             self.settings.display_text_color,
             self.settings.display_bg_color,
             self.settings.editor_margin_left,
             self.settings.editor_margin_right,
             self.settings.dynamic_margins,
-            self.settings.max_content_width
+            self.settings.max_content_width,
+            self.settings.show_beta_warning,
+            self.settings.beta_warning_initials,
+            self.settings.projects_dir
         )
         if dlg.exec() == QDialog.Accepted:
             data = dlg.get_data()
             self.settings.editor_font = data["font"]
+            self.settings.editor_font_size = data.get("font_size", self.settings.editor_font_size)
             self.settings.display_text_color = data["text_color"]
             self.settings.display_bg_color = data["bg_color"]
             self.settings.editor_margin_left = data["m_left"]
             self.settings.editor_margin_right = data["m_right"]
             self.settings.dynamic_margins = data["dynamic_margins"]
             self.settings.max_content_width = data["max_content_width"]
+            self.settings.show_beta_warning = data["show_beta_warning"]
+            self.settings.beta_warning_initials = data["beta_warning_initials"]
+            self.settings.projects_dir = data["projects_dir"]
             self.settings.save()
             self._apply_display_preferences()
 
@@ -304,6 +365,17 @@ class MainWindow(QMainWindow):
         exit_action = QAction("&Exit", self)
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
+
+        edit_menu = menubar.addMenu("&Edit")
+        find_action = QAction("&Find...", self)
+        find_action.setShortcut(QKeySequence.StandardKey.Find)
+        find_action.triggered.connect(self._on_find)
+        edit_menu.addAction(find_action)
+
+        replace_action = QAction("Find & Replace...", self)
+        replace_action.setShortcut(QKeySequence.StandardKey.Replace)
+        replace_action.triggered.connect(self._on_replace)
+        edit_menu.addAction(replace_action)
         
         # 3. Central Widget (Splitter)
         self.central_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -321,16 +393,64 @@ class MainWindow(QMainWindow):
         
         self.setCentralWidget(self.central_splitter)
 
+        insert_menu = menubar.addMenu("&Insert")
+        page_break_action = QAction("Page &Break", self)
+        page_break_action.setShortcut(QKeySequence("Ctrl+Return"))
+        page_break_action.triggered.connect(self.editor.insert_page_break)
+        insert_menu.addAction(page_break_action)
+
+        scene_break_action = QAction("Scene &Break", self)
+        scene_break_action.setShortcut(QKeySequence("Ctrl+Shift+Return"))
+        scene_break_action.triggered.connect(self.editor.insert_scene_break)
+        insert_menu.addAction(scene_break_action)
+
         self.view_menu = menubar.addMenu("&View")
         self._setup_view_menu(self.view_menu)
 
         help_menu = menubar.addMenu("&Help")
-        # TODO: S7.3 (About)
+        
+        about_action = QAction("About PortoWrite...", self)
+        about_action.triggered.connect(self._on_about)
+        help_menu.addAction(about_action)
+        
+        help_menu.addSeparator()
+        
+        upgrade_action = QAction("Donate / Upgrade to Pro...", self)
+        upgrade_action.triggered.connect(self._on_upgrade)
+        help_menu.addAction(upgrade_action)
+        
+        license_action = QAction("Enter Licence Key...", self)
+        license_action.triggered.connect(self._on_enter_license)
+        help_menu.addAction(license_action)
+
+        if get_edition() != Edition.FREE:
+            deactivate_action = QAction("Deactivate Licence", self)
+            deactivate_action.triggered.connect(self._on_deactivate_license)
+            help_menu.addAction(deactivate_action)
+        
+        help_menu.addSeparator()
+        
+        updates_action = QAction("Check for Updates...", self)
+        updates_action.triggered.connect(lambda: QMessageBox.information(self, "Coming Soon", "Automatic update checking will be available in a future update."))
+        help_menu.addAction(updates_action)
+        
+        bug_action = QAction("Report a Bug...", self)
+        bug_action.triggered.connect(lambda: QMessageBox.information(self, "Report a Bug", "Please send bug reports to support@portowrite.dev"))
+        help_menu.addAction(bug_action)
 
         # 2. Status Bar
         self.statusBar().showMessage("Ready")
+        self.timer_label = QLabel("⏱ 0:00:00")
+        self.modified_label = QLabel("")
         self.stats_label = QLabel("Words: 0 | Chars: 0")
+        
+        self.edition_label = QLabel(f"<b>{get_edition_label()}</b>")
+        self.edition_label.setStyleSheet("color: #2c3e50; font-size: 10px; margin-left: 10px;")
+        
+        self.statusBar().addPermanentWidget(self.timer_label)
+        self.statusBar().addPermanentWidget(self.modified_label)
         self.statusBar().addPermanentWidget(self.stats_label)
+        self.statusBar().addPermanentWidget(self.edition_label)
 
         # 4. Style Panel (Dock)
         self.style_dock = QDockWidget("Styles", self)
@@ -345,6 +465,9 @@ class MainWindow(QMainWindow):
         self.chapter_sidebar = ChapterSidebar(self)
         self.chapter_dock.setWidget(self.chapter_sidebar)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.chapter_dock)
+        self.chapter_dock.visibilityChanged.connect(
+            lambda _: QTimer.singleShot(50, self.editor.refresh_styling)
+        )
 
         # Add toggles to View menu
         self.view_menu_styles_action = self.style_dock.toggleViewAction()
@@ -361,6 +484,8 @@ class MainWindow(QMainWindow):
 
     def _on_save(self):
         try:
+            self.project.doc.set_metadata("cursor_char_pos", self.editor.textCursor().position())
+            self.project.doc.set_metadata("session_seconds", self._session_seconds)
             self.editor.sync_to_document(self.project.doc)
             self.project.save()
             self.is_dirty = False
@@ -424,6 +549,13 @@ class MainWindow(QMainWindow):
         menu.addAction(reset_zoom_action)
 
         menu.addSeparator()
+        self._kindle_font_mode = False
+        kindle_font_action = QAction("Use Kindle Font", self, checkable=True)
+        kindle_font_action.setToolTip("Show document in Kindle-defined style fonts instead of display font")
+        kindle_font_action.triggered.connect(self._on_kindle_font_toggled)
+        menu.addAction(kindle_font_action)
+        self._kindle_font_action = kindle_font_action
+
         display_prefs_action = QAction("Display Preferences...", self)
         display_prefs_action.triggered.connect(self._on_display_prefs)
         menu.addAction(display_prefs_action)
@@ -445,15 +577,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Log level changed to {level}", 3000)
 
     def _on_autosave(self):
-        """Auto-save the project if it's dirty."""
+        """Auto-save the project to a recovery file (autosave.json)."""
         if self.is_dirty:
             try:
                 self.editor.sync_to_document(self.project.doc)
-                self.project.save()
-                self.is_dirty = False
-                self._update_title()
-                self.statusBar().showMessage("Auto-save complete", 3000)
-                logger.info("Auto-saved project: %s", self.project.name)
+                self.project.save_autosave()
+                self.statusBar().showMessage("Auto-saved (recovery copy)", 3000)
+                logger.info("Auto-saved recovery copy for project: %s", self.project.name)
             except Exception as e:
                 logger.error("Auto-save failed: %s", e)
 
@@ -468,23 +598,39 @@ class MainWindow(QMainWindow):
             logger.debug("Auto-save is disabled (interval=0)")
 
     def closeEvent(self, event):
+        # Persist cursor position and session timer before any dialog
+        if self.project.doc is not None:
+            self.project.doc.set_metadata("cursor_char_pos", self.editor.textCursor().position())
+            self.project.doc.set_metadata("session_seconds", self._session_seconds)
+
         if self.is_dirty:
             res = QMessageBox.warning(
                 self, "Unsaved Changes",
                 f"The project '{self.project.name}' has unsaved changes.\n\nDo you want to save them before exiting?",
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel
             )
-            
+
             if res == QMessageBox.StandardButton.Save:
                 self._on_save()
-                if self.is_dirty: # Save failed
+                if not self.is_dirty:  # save succeeded
+                    self.project.delete_autosave()
+                else:  # save failed
                     event.ignore()
                     return
             elif res == QMessageBox.StandardButton.Cancel:
                 event.ignore()
                 return
+            elif res == QMessageBox.StandardButton.Discard:
+                try:
+                    self.editor.sync_to_document(self.project.doc)
+                    self.project.save_autosave()
+                    logger.info("Recovery autosave created on discard-close")
+                except Exception as exc:
+                    logger.error("Recovery autosave failed: %s", exc)
+        else:
+            # Clean close with no changes, remove any existing autosave
+            self.project.delete_autosave()
 
-        # Save window geometry on close
         self.settings.window_width = self.width()
         self.settings.window_height = self.height()
         self.settings.save()
@@ -597,12 +743,15 @@ class MainWindow(QMainWindow):
         self.editor.load_document(self.project.doc)
         self.style_panel.refresh(self.project.doc.styles)
         self.toolbar.refresh_styles(self.project.doc.styles.names())
-        self.chapter_sidebar.refresh([c.title for c in self.project.doc.chapters])
+        self._on_structure_changed()
         self._update_title()
 
     def _on_import(self):
         """Import a document from EPUB, MD, or DOCX."""
-        filters = "EPUB Document (*.epub);;Markdown Document (*.md);;Word Document (*.docx)"
+        filters = "EPUB Document (*.epub)"
+        if is_pro():
+            filters += ";;Markdown Document (*.md);;Word Document (*.docx)"
+            
         file_path, selected_filter = QFileDialog.getOpenFileName(
             self, "Import Document", self.settings.last_directory, filters
         )
@@ -614,9 +763,9 @@ class MainWindow(QMainWindow):
             try:
                 if ".epub" in selected_filter:
                     imported_doc = import_epub(file_path)
-                elif ".md" in selected_filter:
+                elif ".md" in selected_filter and is_pro():
                     imported_doc = import_md(file_path)
-                elif ".docx" in selected_filter:
+                elif ".docx" in selected_filter and is_pro():
                     imported_doc = import_docx(file_path)
                 else:
                     raise ValueError("Unsupported file format")
@@ -631,7 +780,10 @@ class MainWindow(QMainWindow):
 
     def _on_export(self):
         """Export the current document to EPUB, MD, or DOCX."""
-        filters = "EPUB Document (*.epub);;Markdown Document (*.md);;Word Document (*.docx)"
+        filters = "EPUB Document (*.epub)"
+        if is_pro():
+            filters += ";;Markdown Document (*.md);;Word Document (*.docx)"
+            
         file_path, selected_filter = QFileDialog.getSaveFileName(
             self, "Export Document", self.settings.last_directory, filters
         )
@@ -642,13 +794,30 @@ class MainWindow(QMainWindow):
             
             try:
                 if ".epub" in selected_filter:
-                    from porto_write.ui.dialogs import ValidationResultDialog
-                    result = export_epub(self.project.doc, file_path, project_dir=self.project.project_dir)
+                    from porto_write.ui.dialogs import ValidationResultDialog, ExportOptionsDialog
+                    # 1. Ask for platform options
+                    opt_dlg = ExportOptionsDialog(file_path, self.settings.export_platform, self)
+                    if opt_dlg.exec() != QDialog.Accepted:
+                        return
+                    
+                    platform = opt_dlg.get_platform()
+                    self.settings.export_platform = platform
+                    self.settings.save()
+                    
+                    # 2. Export
+                    result = export_epub(
+                        self.project.doc, 
+                        file_path, 
+                        project_dir=self.project.project_dir,
+                        platform=platform
+                    )
+                    
+                    # 3. Show results
                     dlg = ValidationResultDialog(result, file_path, self)
                     dlg.exec()
-                elif ".md" in selected_filter:
+                elif ".md" in selected_filter and is_pro():
                     export_md(self.project.doc, file_path)
-                elif ".docx" in selected_filter:
+                elif ".docx" in selected_filter and is_pro():
                     export_docx(self.project.doc, file_path)
                 
                 self.statusBar().showMessage(f"Exported to: {os.path.basename(file_path)}", 5000)
@@ -657,25 +826,43 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Export Error", f"Failed to export: {e}")
 
     def _load_project(self, project: NovelProject):
-        """Switch to a different project and refresh the UI."""
-        if self.is_dirty:
-            # We should ideally prompt here, but the dialogs usually handle 
-            # the 'Open' flow which replaces the current window's project.
-            pass
-            
         self.project = project
         self.editor.load_document(self.project.doc)
         self.style_panel.refresh(self.project.doc.styles)
         self.toolbar.refresh_styles(self.project.doc.styles.names())
-        self.chapter_sidebar.refresh([c.title for c in self.project.doc.chapters])
-        
+        self._on_structure_changed()
+
         self.is_dirty = False
         self._update_title()
-        
-        # Update settings
+
+        # Check for autosave
+        if self.project.has_autosave():
+            res = QMessageBox.question(
+                self, "Autosave Found",
+                f"An autosave was found for '{self.project.name}'.\n\n"
+                "This may be from a crash or a discarded session.\n\n"
+                "Restore from autosave?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            if res == QMessageBox.StandardButton.Yes:
+                self.project.doc = self.project.load_autosave()
+                self.editor.load_document(self.project.doc)
+                self.style_panel.refresh(self.project.doc.styles)
+                self.toolbar.refresh_styles(self.project.doc.styles.names())
+                self._on_structure_changed()
+                self.is_dirty = True
+                self._update_title()
+                self.statusBar().showMessage("Restored from autosave", 5000)
+            else:
+                self.project.delete_autosave()
+
+        self._restore_cursor_position()
+        self._session_seconds = self.project.doc.get_metadata("session_seconds", 0)
+        self._update_modified_label()
+
         self.settings.add_recent_file(project.project_dir)
         self._update_recent_projects_menu()
-        
         logger.info("Switched to project: %s", project.name)
 
     def _update_recent_projects_menu(self):
@@ -713,17 +900,17 @@ class MainWindow(QMainWindow):
     def _on_structure_changed(self):
         """Called when the document structure (chapters) might have changed."""
         # Refresh the sidebar list
-        titles = []
+        items = []
         block = self.editor.document().begin()
         while block.isValid():
             style_name = block.blockFormat().property(STYLE_NAME_PROPERTY)
-            if style_name == "ChapterHeader":
-                titles.append(block.text())
+            if style_name in ("ChapterHeader", "Heading1"):
+                items.append((1, block.text()))
+            elif style_name in ("SubHeader", "Heading2"):
+                items.append((2, block.text()))
             block = block.next()
         
-        # Only refresh if titles changed to avoid UI flickering/selection loss
-        # (This is a simple comparison, could be optimized)
-        self.chapter_sidebar.refresh(titles)
+        self.chapter_sidebar.refresh(items)
 
     # --- Style Management Handlers ---
 
@@ -775,3 +962,44 @@ class MainWindow(QMainWindow):
         
         self.is_dirty = True
         self._update_title()
+
+    def _on_find(self):
+        if not self._find_replace_dlg:
+            self._find_replace_dlg = FindReplaceDialog(self.editor, self)
+        self._find_replace_dlg.show()
+        self._find_replace_dlg.activateWindow()
+        self._find_replace_dlg.find_field.setFocus()
+
+    def _on_replace(self):
+        if not self._find_replace_dlg:
+            self._find_replace_dlg = FindReplaceDialog(self.editor, self)
+        self._find_replace_dlg.show()
+        self._find_replace_dlg.activateWindow()
+        self._find_replace_dlg.find_field.setFocus()
+
+    def _on_about(self):
+        dlg = AboutDialog(self)
+        dlg.exec()
+
+    def _on_upgrade(self):
+        dlg = UpgradeDialog(self)
+        dlg.exec()
+
+    def _on_enter_license(self):
+        dlg = LicenceKeyDialog(self)
+        dlg.exec()
+
+    def _on_deactivate_license(self):
+        res = QMessageBox.question(
+            self, "Deactivate Licence",
+            "Are you sure you want to deactivate your licence?\n\n"
+            "This will revert the application to the Free edition.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if res == QMessageBox.StandardButton.Yes:
+            deactivate_licence()
+            QMessageBox.information(
+                self, "Licence Deactivated",
+                "Licence deactivated. Restart PortoWrite to apply."
+            )

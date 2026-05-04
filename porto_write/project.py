@@ -11,6 +11,7 @@ from porto_write.styles import StyleDefinition, StyleRegistry
 logger = logging.getLogger(__name__)
 
 _PROJECT_FILE = "project.json"
+_AUTOSAVE_FILE = "autosave.json"
 _BACKUPS_DIR = "backups"
 
 
@@ -69,7 +70,8 @@ def document_to_dict(doc: PortoDocument, max_backups: int = DEFAULT_MAX_BACKUPS)
         "chapters": [
             {
                 "title": ch.title,
-                "blocks": [{"style_name": b.style_name, "text": b.text}
+                "blocks": [{"style_name": b.style_name, "text": b.text,
+                             "drop_cap": b.drop_cap}
                            for b in ch.blocks],
             }
             for ch in doc.chapters
@@ -110,7 +112,8 @@ def document_from_dict(data: dict) -> tuple[PortoDocument, int]:
     for ch_data in data.get("chapters", []):
         ch = doc.add_chapter(ch_data.get("title", "Chapter"))
         for b_data in ch_data.get("blocks", []):
-            ch.add_block(b_data.get("style_name", "Body"), b_data.get("text", ""))
+            blk = ch.add_block(b_data.get("style_name", "Body"), b_data.get("text", ""))
+            blk.drop_cap = b_data.get("drop_cap", False)
 
     max_backups = data.get("max_backups", DEFAULT_MAX_BACKUPS)
     return doc, max_backups
@@ -126,6 +129,7 @@ class NovelProject:
     def __init__(self, project_dir: str) -> None:
         self.project_dir = project_dir
         self.project_file = os.path.join(project_dir, _PROJECT_FILE)
+        self.autosave_path = os.path.join(project_dir, _AUTOSAVE_FILE)
         self.backups_dir = os.path.join(project_dir, _BACKUPS_DIR)
         self.max_backups: int = DEFAULT_MAX_BACKUPS
         self.doc: PortoDocument | None = None
@@ -166,12 +170,11 @@ class NovelProject:
 
     # --- save with backup rotation ---
 
-    def save(self) -> None:
+    def save(self, emergency_backup: bool = False) -> None:
         if self.doc is None:
             raise RuntimeError("No document loaded")
         os.makedirs(self.backups_dir, exist_ok=True)
 
-        # Backup current file before overwriting
         if os.path.exists(self.project_file):
             ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             backup_name = f"{ts}.json"
@@ -179,10 +182,42 @@ class NovelProject:
             logger.debug("Backup created: %s", backup_name)
             self._prune_backups()
 
+        if emergency_backup and os.path.exists(self.project_file):
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            emergency_path = os.path.join(self.backups_dir, f"emergency_{ts}.json")
+            shutil.copy2(self.project_file, emergency_path)
+            logger.info("Emergency backup created: %s", emergency_path)
+
         data = document_to_dict(self.doc, self.max_backups)
         with open(self.project_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         logger.info("Project saved: %s", self.project_file)
+
+    # --- autosave (crash recovery) ---
+
+    def has_autosave(self) -> bool:
+        return os.path.isfile(self.autosave_path)
+
+    def save_autosave(self) -> None:
+        """Write current doc to autosave.json without touching project.json."""
+        if self.doc is None:
+            return
+        data = document_to_dict(self.doc, self.max_backups)
+        with open(self.autosave_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        logger.info("Autosave written: %s", self.autosave_path)
+
+    def load_autosave(self) -> PortoDocument:
+        """Load autosave.json as a PortoDocument (does not replace self.doc)."""
+        with open(self.autosave_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        doc, _ = document_from_dict(data)
+        return doc
+
+    def delete_autosave(self) -> None:
+        if os.path.exists(self.autosave_path):
+            os.remove(self.autosave_path)
+            logger.info("Autosave deleted: %s", self.autosave_path)
 
     # --- backup management ---
 

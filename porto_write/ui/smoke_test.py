@@ -1,9 +1,11 @@
 import logging
+import os
+import tempfile
 
 logger = logging.getLogger(__name__)
 
 def run_ui_smoke_test() -> bool:
-    """Run basic UI smoke tests. Skipped in non-GUI test mode."""
+    """Run basic UI smoke tests."""
     try:
         from PySide6.QtWidgets import QApplication
         import sys
@@ -13,13 +15,15 @@ def run_ui_smoke_test() -> bool:
             app = QApplication(sys.argv)
 
         from porto_write.ui.main_window import MainWindow
-        from porto_write.document import PortoDocument
+        from porto_write.settings import AppSettings
+        from porto_write.project import NovelProject
 
-        doc = PortoDocument(title="Smoke Test", author="Tester")
-        window = MainWindow()
-        window.load_document(doc)
+        settings = AppSettings()
+        with tempfile.TemporaryDirectory() as tmp:
+            project = NovelProject.create(tmp, "Smoke Test", "Tester")
+            window = MainWindow(settings, project)
 
-        logger.debug("UI smoke test: MainWindow initialized and document loaded")
+        logger.debug("UI smoke test: MainWindow initialized successfully")
         return True
 
     except Exception as e:
